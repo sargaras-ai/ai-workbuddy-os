@@ -226,8 +226,44 @@ def read_test_text(path):
     return "\n".join(buf)
 
 
+def _escaped_pipe(s):
+    """s 末尾那个 `|` 是否被反斜杠转义（奇数个反斜杠才算转义）。"""
+    bs, i = 0, len(s) - 2
+    while i >= 0 and s[i] == "\\":
+        bs += 1
+        i -= 1
+    return bs % 2 == 1
+
+
 def split_row(line):
-    return [c.strip() for c in line.strip().strip("|").split("|")]
+    """按 GFM 规则切一行表格：转义的竖线属于单元格内容，不是分隔符。
+
+    2026-12-12 GitHub issue #1（mthburner-web 报）：原实现直接 line.split("|")，
+    单元格里写 `选 A\\|B` 会被切成两格，其后所有列整体右移一格——G2 的「失败表现」
+    就读到「预期」那格；若那格恰好是合格长句，坏卡能静默判绿。
+    现在对齐 GitHub 渲染：`\\|` → 内容 `|`；`\\\\` → 内容 `\\`；`\\\\|` → 内容 `\\` + 真分隔符。
+    """
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not _escaped_pipe(s):
+        s = s[:-1]
+    cells, buf, i = [], [], 0
+    while i < len(s):
+        ch = s[i]
+        if ch == "\\" and i + 1 < len(s) and s[i + 1] in "|\\":
+            buf.append(s[i + 1])
+            i += 2
+            continue
+        if ch == "|":
+            cells.append("".join(buf).strip())
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    cells.append("".join(buf).strip())
+    return cells
 
 
 def file_fingerprint(path):
@@ -613,6 +649,18 @@ def table_rows(block):
     return data[1:] if data else []
 
 
+def table_header_cols(block):
+    """表头列数（块内第一个以 | 开头的行）；没有表格返回 0。
+
+    2026-12-12 issue #1 的纵深防御：光修转义还不够，任何来源的错列
+    （多写一个竖线、忘了转义）都该被点名，而不是静默错位。
+    """
+    for ln in block:
+        if ln.strip().startswith("|"):
+            return len(split_row(ln))
+    return 0
+
+
 def main():
     if len(sys.argv) < 2:
         print("用法: python card_gate.py <项目卡.md> [--ledger <_台账.json>] [--seal <版本号>]")
@@ -675,11 +723,17 @@ def main():
         results.append(("G1", False, "状态行缺失或格式不符：卡号｜基线 vX（YYYY-MM-DD）｜待办 N｜待定 M"))
 
     # G2
-    acc = table_rows(sec.get(9, (0, []))[1])
+    sec9 = sec.get(9, (0, []))[1]
+    acc = table_rows(sec9)
+    ncol9 = table_header_cols(sec9)
     bad2 = []
     for i, cells in enumerate(acc, 1):
         v = cells[3] if len(cells) > 3 else ""
-        if len(cells) < 4:
+        if ncol9 and len(cells) != ncol9:
+            # 2026-12-12 issue #1：错列时 cells[3] 读到的是别的列，静默判绿
+            bad2.append("第%d条 列数不符（表头 %d 列，本行 %d 列）："
+                         "单元格内的竖线要写成 \\|，否则整行右移" % (i, ncol9, len(cells)))
+        elif len(cells) < 4:
             bad2.append("第%d条 表格不足4列" % i)
         elif is_placeholder(v):
             bad2.append("第%d条 失败表现为占位「%s」" % (i, v or "空"))

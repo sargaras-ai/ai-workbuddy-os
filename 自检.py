@@ -31,6 +31,8 @@ import re
 import sys
 import datetime
 
+import card_gate  # 表格解析的唯一实现（issue #1：转义竖线不许再错列）
+
 BASE = os.path.dirname(os.path.abspath(__file__))
 REL = os.path.join(BASE, "github_release")
 
@@ -74,7 +76,8 @@ def check_anyu(path, s, role, is_copy):
     words = []
     for ln in sec1.split("\n"):
         if ln.startswith("| `"):
-            words += [w.strip() for w in re.findall(r"`([^`]+)`", ln.split("|")[1])]
+            _cells = card_gate.split_row(ln)
+            words += [w.strip() for w in re.findall(r"`([^`]+)`", _cells[0] if _cells else "")]
     words = [w for w in words if w]
     missing = [w for w in words if ("`%s`" % w) not in sec3]
     ok(len(words) >= 30, "第一节词数可提取", "%d 个" % len(words))
@@ -96,10 +99,14 @@ def check_anyu(path, s, role, is_copy):
     if not row:
         ok(False, "封版行存在")
     else:
-        cells = row[0].split("|")
-        trig, act = cells[3], cells[5]
-        ok("只读" not in trig and "硬规则" in act and "先解除只读" in act,
-           "只读禁令在执行动作首条", "触发条件=%s" % trig.strip())
+        cells = card_gate.split_row(row[0])
+        # 列序：0 原文｜1 含义｜2 触发条件｜3 失效规则｜4 执行动作｜5 输出格式
+        if len(cells) < 5:
+            ok(False, "封版行列数不足", "实得 %d 列：%s" % (len(cells), "｜".join(cells)))
+        else:
+            trig, act = cells[2], cells[4]
+            ok("只读" not in trig and "硬规则" in act and "先解除只读" in act,
+               "只读禁令在执行动作首条", "触发条件=%s" % trig.strip())
 
     # 副本盘符/隐私检查已改为全量递归扫描（见 check_release_privacy），此处不再单查两份文件
     return order_tokens(order) if order else None
